@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>KartoScan</title>
+  <meta name="description" content="Skener a správce sbírky sběratelských karet s cenami z Cardmarketu.">
+  <meta name="theme-color" content="#12141c">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="KartoScan">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo-dot"></span>KartoScan</div>
+    <div class="top-right">
+      <span id="refresh-status" class="small muted"></span>
+      <span id="hdr-value" class="hdr-value">–</span>
+      <button id="btn-refresh" class="icon-btn" aria-label="Aktualizovat ceny">↻</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- SKEN -->
+    <section id="view-scan" class="view">
+      <div class="cam">
+        <video id="video" autoplay playsinline muted></video>
+        <div id="guide" class="guide"><span>Zarovnejte kartu do rámečku<br><small>číslo karty musí být vidět</small></span></div>
+        <div id="cam-msg" class="cam-msg" hidden></div>
+        <div class="cam-controls">
+          <button id="btn-torch" class="cam-btn" aria-label="Svítilna">💡</button>
+          <button id="btn-shoot" class="shoot" aria-label="Vyfotit a rozpoznat"></button>
+          <label class="cam-btn" aria-label="Fotka z galerie">🖼<input id="file-in" type="file" accept="image/*" hidden></label>
+        </div>
+      </div>
+      <div class="scan-below">
+        <div class="scan-row">
+          <div id="scan-preview"></div>
+          <div id="scan-status" class="scan-status muted">Vyfoťte kartu – appka přečte číslo (např. 136/189) a najde ji.</div>
+        </div>
+        <form id="search-form" class="search-form">
+          <input id="q-name" type="search" placeholder="Jméno karty" autocomplete="off">
+          <input id="q-num" type="text" placeholder="Číslo" autocomplete="off" inputmode="text">
+          <button class="btn primary" type="submit">Hledat</button>
+        </form>
+        <div id="scan-results" class="list"></div>
+      </div>
+    </section>
+
+    <section id="view-collection" class="view" hidden></section>
+    <section id="view-sets" class="view" hidden></section>
+    <section id="view-stats" class="view" hidden></section>
+    <section id="view-settings" class="view" hidden></section>
+  </main>
+
+  <nav class="tabbar">
+    <button data-view="scan"><span class="ti">◎</span>Sken</button>
+    <button data-view="collection"><span class="ti">▤</span>Sbírka</button>
+    <button data-view="sets"><span class="ti">◫</span>Sety</button>
+    <button data-view="stats"><span class="ti">↗</span>Přehled</button>
+    <button data-view="settings"><span class="ti">⚙</span>Nastavení</button>
+  </nav>
+
+  <div id="sheet" class="sheet" hidden>
+    <div id="sheet-backdrop" class="sheet-backdrop"></div>
+    <div class="sheet-panel">
+      <div class="sheet-grip"><span></span><button id="sheet-close" class="icon-btn" aria-label="Zavřít">✕</button></div>
+      <div id="sheet-body" class="sheet-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
