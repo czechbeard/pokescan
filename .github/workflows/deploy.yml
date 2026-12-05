@@ -1,0 +1,77 @@
+name: Sestavit a nasadit KartoScan
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # 2× týdně dopočítá otisky nově vydaných karet
+    - cron: '23 3 * * 1,4'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Obnovit uloženou databázi otisků a model
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            index
+            tools/.hf-cache
+          key: card-index-${{ github.run_id }}
+          restore-keys: card-index-
+
+      - name: Nainstalovat nástroje
+        working-directory: tools
+        run: npm install --no-audit --no-fund
+
+      - name: Spočítat otisky karet (poprvé cca 30–60 min, pak pár minut)
+        env:
+          HF_CACHE: tools/.hf-cache
+        run: node tools/build-index.mjs index
+
+      - name: Uložit databázi otisků pro příští běh
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            index
+            tools/.hf-cache
+          key: card-index-${{ github.run_id }}
+
+      - name: Připravit web
+        run: |
+          mkdir _site
+          cp -r index.html manifest.webmanifest sw.js css js icons index _site/
+          ls -la _site/index
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
