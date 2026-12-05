@@ -1,6 +1,7 @@
 import { db } from './db.js';
 import * as api from './api.js';
 import * as scan from './scanner.js';
+import * as visual from './visual.js';
 import { lineChart, sparkline } from './charts.js';
 
 /* =========================================================
@@ -184,6 +185,7 @@ async function startScanner() {
   try {
     await scan.startCamera(video);
     scan.warmupOCR().catch(() => {});
+    visual.isAvailable().then(ok => { if (ok) visual.loadModel().catch(() => {}); });
   } catch (e) {
     msg.hidden = false;
     msg.innerHTML = location.protocol !== 'https:' && location.hostname !== 'localhost'
@@ -197,31 +199,89 @@ async function handleCapture(canvas) {
   scanning = true;
   const status = $('#scan-status');
   const results = $('#scan-results');
+  const step = (t) => { status.innerHTML = `<span class="loader"></span> ${t}`; };
   $('#scan-preview').innerHTML = '';
   $('#scan-preview').appendChild(Object.assign(canvas, { className: 'preview-canvas' }));
   results.innerHTML = '';
-  status.innerHTML = '<span class="loader"></span> Rozpoznávám…';
+  $('#scan-debug').innerHTML = '';
+  let vis = null;
   try {
-    const r = await scan.recognizeCard(canvas, (s) => { status.innerHTML = `<span class="loader"></span> ${s}`; });
+    // 1) podle ilustrace
+    if (await visual.isAvailable()) {
+      try {
+        vis = await visual.recognize(canvas, { onStep: step });
+        if (vis) renderCandidates(await withSets(vis.list.slice(0, 12)), results, { visual: true });
+      } catch (e) {
+        console.error(e);
+        vis = null;
+      }
+    }
+    // 2) OCR čísla a jména – zpřesní výsledek
+    const r = await scan.recognizeCard(canvas, step);
+    renderDebug(r);
     const chips = [];
     if (r.number) chips.push(`<b>${esc(r.number.number)}${r.number.total ? ' / ' + r.number.total : ''}</b>`);
     if (r.name) chips.push(esc(r.name));
-    if (!r.number && !r.name) {
-      status.innerHTML = 'Nepodařilo se přečíst číslo ani jméno. Zkuste lepší světlo, kartu bez obalu s odlesky, nebo hledejte ručně níže.';
-      return;
-    }
-    status.innerHTML = `Rozpoznáno: ${chips.join(' · ')} <span class="muted">– hledám…</span>`;
     $('#q-name').value = r.name || '';
-    $('#q-num').value = r.number?.number || '';
-    const list = await findCandidates(r.number, r.name);
-    status.innerHTML = `Rozpoznáno: ${chips.join(' · ')}`;
-    renderCandidates(list, results);
+    $('#q-num').value = r.number ? r.number.number + (r.number.total ? '/' + r.number.total : '') : '';
+    step('Hledám…');
+    const ocrList = r.number ? await findCandidates(r.number, r.name).catch(() => []) : [];
+    const list = await mergeCandidates(vis, ocrList, r);
+    const how = vis ? 'podle ilustrace' : '';
+    const read = chips.length ? `přečteno ${chips.join(' · ')}` : (vis ? 'číslo se nepřečetlo' : '');
+    if (!list.length) {
+      status.innerHTML = 'Kartu se nepodařilo rozpoznat. Zkuste lepší světlo, kartu bez lesklého obalu, nebo hledejte ručně níže.';
+      results.innerHTML = '';
+    } else {
+      status.innerHTML = `Rozpoznáno ${[how, read].filter(Boolean).join(', ')}`;
+      renderCandidates(list, results, { visual: !!vis });
+    }
+    if (!vis) {
+      const ok = await visual.isAvailable();
+      if (!ok) status.innerHTML += '<br><span class="small muted">Rozpoznávání podle ilustrace zatím není aktivní – databáze otisků karet ještě není na GitHubu postavená.</span>';
+    }
   } catch (e) {
     console.error(e);
     status.textContent = 'Chyba: ' + e.message;
   } finally {
     scanning = false;
   }
+}
+
+async function withSets(list) {
+  const sets = await api.setsMap().catch(() => new Map());
+  return list.map(c => ({ ...c, setId: c.setId || api.setIdFromCardId(c.id), set: sets.get(c.setId || api.setIdFromCardId(c.id)) }));
+}
+
+// Spojí výsledky podle ilustrace a podle čísla do jednoho pořadí.
+async function mergeCandidates(vis, ocrList, r) {
+  if (!vis) return ocrList;
+  const pool = new Map();
+  vis.list.forEach(c => pool.set(c.id, c));
+  ocrList.forEach(c => { if (!pool.has(c.id)) pool.set(c.id, { ...c, sim: vis.simOf(c.id) ?? 0 }); });
+  const list = await withSets([...pool.values()]);
+  const num = r.number;
+  const norm = (x) => String(x || '').toUpperCase().replace(/^([A-Z]*)0+(\d)/, '$1$2');
+  for (const c of list) {
+    let score = c.sim ?? 0;
+    if (num && norm(c.localId) === norm(num.number)) score += 0.12;
+    if (num?.total && c.set?.official === num.total) score += 0.08;
+    if (r.name) score += 0.05 * scan.nameSimilarity(r.name, c.name);
+    c.score = score;
+  }
+  list.sort((a, b) => b.score - a.score);
+  return list.slice(0, 20);
+}
+
+function renderDebug(r) {
+  const el = $('#scan-debug');
+  el.innerHTML = `<details><summary>Co appka viděla (pro ladění)</summary>
+    ${r.debug.map((d, i) => `<div class="dbg"><div class="small muted">${esc(d.label)}: <code>${esc(d.text || '(nic)')}</code></div><div class="dbg-img" data-i="${i}"></div></div>`).join('')}
+  </details>`;
+  r.debug.forEach((d, i) => {
+    d.canvas.className = 'dbg-canvas';
+    el.querySelector(`[data-i="${i}"]`).appendChild(d.canvas);
+  });
 }
 
 async function findCandidates(number, name) {
@@ -247,7 +307,7 @@ async function findCandidates(number, name) {
   return withSet.slice(0, 30);
 }
 
-function candidateRow(c) {
+function candidateRow(c, best = false) {
   const img = api.imageUrl(c.image, 'low');
   const setName = c.set?.name || c.setId || '';
   const num = c.set?.official ? `${c.localId}/${c.set.official}` : c.localId;
@@ -257,17 +317,19 @@ function candidateRow(c) {
     <div class="row-main">
       <div class="row-title">${esc(c.name)} ${owned ? `<span class="badge">máte ${owned}×</span>` : ''}</div>
       <div class="row-sub">${esc(setName)} · ${esc(num)}</div>
+      ${best ? '<span class="badge best">nejlepší shoda</span>' : ''}
     </div>
     <div class="row-side" data-price-for="${esc(c.id)}"><span class="muted small">…</span></div>
   </button>`;
 }
 
-function renderCandidates(list, el) {
+function renderCandidates(list, el, { visual: isVisual = false } = {}) {
   if (!list.length) {
     el.innerHTML = '<p class="empty">Nic nenalezeno. Zkuste upravit jméno nebo číslo a hledat ručně.</p>';
     return;
   }
-  el.innerHTML = `<h3 class="section-title">Vyberte svou kartu (${list.length})</h3>` + list.map(candidateRow).join('');
+  el.innerHTML = `<h3 class="section-title">${isVisual ? 'Nejpodobnější karty' : 'Vyberte svou kartu'} (${list.length})</h3>` +
+    list.map((c, i) => candidateRow(c, i === 0 && isVisual)).join('');
   // dočíst ceny pro prvních pár kandidátů
   list.slice(0, 8).forEach(async (c) => {
     try {
@@ -276,7 +338,10 @@ function renderCandidates(list, el) {
       const p = api.cmPrice(full.pricing, 'normal');
       const cell = el.querySelector(`[data-price-for="${CSS.escape(c.id)}"]`);
       if (cell) cell.innerHTML = `<b>${money(p)}</b>${pct(api.marketChange(full.pricing))}`;
-    } catch { /* ignore */ }
+    } catch {
+      const cell = el.querySelector(`[data-price-for="${CSS.escape(c.id)}"]`);
+      if (cell) cell.innerHTML = '';
+    }
   });
   list.slice(8).forEach(c => {
     const cell = el.querySelector(`[data-price-for="${CSS.escape(c.id)}"]`);

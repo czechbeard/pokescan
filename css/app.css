@@ -242,3 +242,10 @@ main { max-width: 760px; margin: 0 auto; }
   box-shadow: 0 6px 20px rgba(0, 0, 0, .4); max-width: 90vw; text-align: center;
 }
 .loader { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--muted); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; }
+
+.badge.best { display: inline-block; margin-top: 4px; background: rgba(54, 211, 153, .16); color: var(--up); }
+.scan-debug { margin-top: 18px; }
+.scan-debug summary { color: var(--muted); font-size: 13px; cursor: pointer; }
+.dbg { margin-top: 10px; }
+.dbg code { color: var(--text); word-break: break-all; }
+.dbg-canvas { width: 100%; max-height: 120px; object-fit: contain; background: #fff; border-radius: 6px; margin-top: 4px; display: block; }

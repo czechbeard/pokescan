@@ -9,7 +9,7 @@ export async function startCamera(video) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('no-camera-api');
   stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } },
   });
   video.srcObject = stream;
   video.setAttribute('playsinline', '');
@@ -77,7 +77,8 @@ export function imageFileToCanvas(file) {
   });
 }
 
-function crop(src, x, y, w, h, targetW = 1600, invert = false) {
+function crop(src, x, y, w, h, targetW = 1600, mode = 'gray') {
+  const invert = mode === 'invert';
   const sx = Math.round(src.width * x), sy = Math.round(src.height * y);
   const sw = Math.round(src.width * w), sh = Math.round(src.height * h);
   const k = targetW / sw;
@@ -106,6 +107,30 @@ function crop(src, x, y, w, h, targetW = 1600, invert = false) {
     if (invert) v = 255 - v;
     d[i] = d[i + 1] = d[i + 2] = v;
   }
+  if (mode === 'binary') {
+    // Otsu prahování – z šedé udělá čistě černobílý text
+    const h2 = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) h2[d[i] | 0]++;
+    let sum = 0; for (let i = 0; i < 256; i++) sum += i * h2[i];
+    let sB = 0, wB = 0, best = 0, thr = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += h2[t]; if (!wB) continue;
+      const wF = n - wB; if (!wF) break;
+      sB += t * h2[t];
+      const mB = sB / wB, mF = (sum - sB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > best) { best = between; thr = t; }
+    }
+    // text bývá tmavý na světlém – pokud převažuje tmavá, invertovat
+    let dark = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < thr) dark++;
+    const flip = dark > n / 2;
+    for (let i = 0; i < d.length; i += 4) {
+      let v = d[i] < thr ? 0 : 255;
+      if (flip) v = 255 - v;
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+  }
   ctx.putImageData(im, 0, 0);
   return c;
 }
@@ -131,11 +156,11 @@ export function warmupOCR() {
   return workerPromise;
 }
 
-async function ocr(canvas, whitelist = '') {
+async function ocr(canvas, whitelist = '', psm = '11') {
   const w = await warmupOCR();
   await w.setParameters({
     tessedit_char_whitelist: whitelist,
-    tessedit_pageseg_mode: '6',
+    tessedit_pageseg_mode: psm,
   });
   const { data } = await w.recognize(canvas);
   return data.text || '';
@@ -179,26 +204,38 @@ export function parseName(text) {
 }
 
 // Hlavní funkce: z fotky karty vytáhne číslo (a jméno).
+// Zkouší postupně několik výřezů a úprav obrazu, dokud číslo nenajde.
+// debug = obrázky a text, které OCR vidělo (zobrazí se v appce pod „Co appka viděla“).
 export async function recognizeCard(cardCanvas, onStep = () => {}) {
   onStep('Načítám OCR…');
   await warmupOCR();
-  onStep('Čtu číslo karty…');
   const WL = '0123456789/ABCDEFGHIJKLMNOPQRSTUVWXYZ ';
-  let numText = await ocr(crop(cardCanvas, 0, 0.86, 1, 0.14), WL);
-  let number = parseNumber(numText);
-  if (!number) {
-    numText += '\n' + await ocr(crop(cardCanvas, 0, 0.86, 1, 0.14, 1600, true), WL);
-    number = parseNumber(numText);
-  }
-  if (!number) {
-    // starší karty mají číslo výš nebo menší – zkusit širší pruh
-    numText += '\n' + await ocr(crop(cardCanvas, 0, 0.78, 1, 0.22, 1800), WL);
-    number = parseNumber(numText);
+  const attempts = [
+    // [popis, x, y, w, h, šířka, režim]
+    ['spodek vlevo', 0, 0.84, 0.6, 0.16, 1300, 'gray'],
+    ['spodek vpravo', 0.4, 0.84, 0.6, 0.16, 1300, 'gray'],
+    ['spodek vlevo ČB', 0, 0.84, 0.6, 0.16, 1300, 'binary'],
+    ['spodek vpravo ČB', 0.4, 0.84, 0.6, 0.16, 1300, 'binary'],
+    ['spodek inverzně', 0, 0.84, 1, 0.16, 1800, 'invert'],
+    ['širší pruh', 0, 0.74, 1, 0.26, 1800, 'gray'],
+    ['celá karta', 0, 0, 1, 1, 1400, 'gray'],
+  ];
+  const debug = [];
+  let number = null;
+  for (const [label, x, y, w, h, tw, mode] of attempts) {
+    onStep(`Čtu číslo karty… (${label})`);
+    const c = crop(cardCanvas, x, y, w, h, tw, mode);
+    const text = await ocr(c, label === 'celá karta' ? '' : WL, '11');
+    debug.push({ label, canvas: c, text: text.trim() });
+    number = parseNumber(text);
+    if (number) break;
   }
   onStep('Čtu jméno…');
-  const nameText = await ocr(crop(cardCanvas, 0.04, 0.02, 0.72, 0.1, 1400), '');
+  const nc = crop(cardCanvas, 0.04, 0.02, 0.72, 0.1, 1400, 'gray');
+  const nameText = await ocr(nc, '', '7');
+  debug.push({ label: 'jméno', canvas: nc, text: nameText.trim() });
   const name = parseName(nameText);
-  return { number, name, raw: { numText, nameText } };
+  return { number, name, debug };
 }
 
 /* ---------- Podobnost jmen pro řazení kandidátů ---------- */
